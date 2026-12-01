@@ -1423,7 +1423,7 @@ fn execute(request: &Request) -> Result<(), HRESULT> {
         source
     };
     into_destination(request, size, |out| match tables {
-        Some(tables) => bcpack::decode(bc, &source, out, tables)
+        Some(tables) => unpack(bc, &source, out, tables)
             .map(|()| out.len())
             .map_err(|e| fail(INVALID_DATA, &e.to_string())),
         None => inflate(&source, out).map_err(|hr| fail(hr, "zlib")),
@@ -1500,6 +1500,75 @@ fn bcpack_tables() -> Result<&'static Tables, HRESULT> {
             Err(E_NOTIMPL)
         }
     }
+}
+
+/// Which BCPack decoder unpacks (`JAXE_BCPACK_AVX2`): unset, the one that
+/// steps 16 lanes at a time where the processor has AVX2 and the first
+/// decoder where it has not; `0`, the first decoder always (one lane step at
+/// a time, as before); `1`, the newer one always (lanes one at a time without
+/// AVX2). Both give the same bytes (`jaxe_formats::bcpack`'s tests); read
+/// once. The newer decoder is from another GPL-3.0 fork.
+fn bcpack_decoder() -> fn(u8, &[u8], &mut [u8], &Tables) -> Result<(), bcpack::Error> {
+    static NEWER: OnceLock<bool> = OnceLock::new();
+    let newer = *NEWER.get_or_init(|| {
+        let newer = match std::env::var("JAXE_BCPACK_AVX2").as_deref().map(str::trim) {
+            Ok("0") => false,
+            Ok("1") => true,
+            _ => bcpack::vector_lanes(),
+        };
+        tracing::info!(
+            newer,
+            avx2 = bcpack::vector_lanes(),
+            "dstorage: BCPack decoder (JAXE_BCPACK_AVX2): {}",
+            match (newer, bcpack::vector_lanes()) {
+                (true, true) => "16 lanes at a time with AVX2",
+                (true, false) => "the newer one, lanes one at a time (no AVX2)",
+                (false, _) => "the first decoder, one lane step at a time",
+            }
+        );
+        newer
+    });
+    if newer { bcpack::decode } else { bcpack::decode_first }
+}
+
+/// BCPack unpacking since the last line [`unpack`] wrote: requests, bytes
+/// out, nanoseconds on all threads; and when that line was written, in
+/// milliseconds since [`UNPACK_START`].
+static UNPACKED: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+static UNPACK_LINE_MS: AtomicU64 = AtomicU64::new(0);
+static UNPACK_START: OnceLock<std::time::Instant> = OnceLock::new();
+
+/// [`bcpack_decoder`]'s decoder, timed. About every ten seconds one caller
+/// writes what the unpacking cost since the line before, so that runs with
+/// `JAXE_BCPACK_AVX2=0` and without can be set side by side.
+fn unpack(bc: u8, src: &[u8], out: &mut [u8], tables: &Tables) -> Result<(), bcpack::Error> {
+    let start = *UNPACK_START.get_or_init(std::time::Instant::now);
+    let began = std::time::Instant::now();
+    let done = bcpack_decoder()(bc, src, out, tables);
+    let ns = u64::try_from(began.elapsed().as_nanos()).unwrap_or(u64::MAX);
+    UNPACKED[0].fetch_add(1, Ordering::Relaxed);
+    UNPACKED[1].fetch_add(out.len() as u64, Ordering::Relaxed);
+    UNPACKED[2].fetch_add(ns, Ordering::Relaxed);
+    let now_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
+    let last = UNPACK_LINE_MS.load(Ordering::Relaxed);
+    if now_ms >= last + 10_000
+        && UNPACK_LINE_MS.compare_exchange(last, now_ms, Ordering::Relaxed, Ordering::Relaxed).is_ok()
+    {
+        let (n, bytes, ns) = (
+            UNPACKED[0].swap(0, Ordering::Relaxed),
+            UNPACKED[1].swap(0, Ordering::Relaxed),
+            UNPACKED[2].swap(0, Ordering::Relaxed),
+        );
+        let secs = (now_ms - last) as f64 / 1000.0;
+        tracing::info!(
+            requests = n,
+            mb_out = format_args!("{:.1}", bytes as f64 / 1_048_576.0),
+            ms = format_args!("{:.1}", ns as f64 / 1e6),
+            ms_per_second = format_args!("{:.1}", ns as f64 / 1e6 / secs.max(0.001)),
+            "dstorage: BCPack unpacking over the last {secs:.0} s (all threads)"
+        );
+    }
+    done
 }
 
 /// The tables jaxe ships with.
