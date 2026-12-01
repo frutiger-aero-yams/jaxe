@@ -467,8 +467,14 @@ void raise(uint3 at : SV_DispatchThreadID) {
     float3 was = unpack(light[p]);
     // Filter magenta/violet garbage probes left by uninitialized/corrupted memory.
     if (was.g < 0.5 * min(was.r, was.b) && max(was.r, was.b) > 0.02) was = 0.0;
-    // Also drop bluer violet probe garbage (blue > 2.5x green and > red); keeps sky and sunsets intact.
-    if (was.b > 2.5 * was.g && was.b > was.r && was.b > 0.02) was = 0.0;
+    // The rule above lets through blue without red (the lesser of the two
+    // is 0) and anything dim: on an RX 9070 XT purple, red and blue blotches
+    // stayed on foliage and paving. At any brightness, green under a quarter
+    // of the greater of red and blue is no light either (a clear sky's has
+    // about half its blue in green, a lamp's two fifths of its red), and such
+    // a value goes whole: taking off only part of it leaves pure blue.
+    // (The rule of another GPL-3.0 fork that shows no such blotches.)
+    if (was.g < 0.25 * max(was.r, was.b)) was = 0.0;
     float left = dot(was, LUMA);
     // What the program left counts as far as it can be true: the sky's light
     // outdoors, not the blocks of other memory.
