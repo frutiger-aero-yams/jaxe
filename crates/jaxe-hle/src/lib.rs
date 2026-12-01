@@ -26,6 +26,10 @@ pub mod runtime;
 pub use host::HostPolicy;
 pub use registry::{HleExport, HleModule, registry};
 pub use jaxe_gpu::console;
+/// The title's ray-tracing structure builder, watched for compacted sizes
+/// answered at its call (`JAXE_BVH_SIZE_ANSWER`), for the launcher.
+#[cfg(windows)]
+pub use jaxe_gpu::dxr;
 #[cfg(all(windows, feature = "diagnostics"))]
 pub use jaxe_gpu::replay;
 

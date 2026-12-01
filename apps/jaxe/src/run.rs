@@ -326,6 +326,19 @@ pub fn run(
             jaxe_hle::rehydrate_prep::DLL
         );
     }
+    // `JAXE_BVH_SIZE_ANSWER` (on with `JAXE_BVH_BUILDER=1`): the
+    // builder's prebuild and batched-build calls answer compacted sizes at
+    // the call. Wraps whatever is bound now, rehydrate_prep's wrapper included.
+    #[cfg(windows)]
+    {
+        let wrapped = image.wrap_imports(jaxe_hle::dxr::BUILDER_DLL, &jaxe_hle::dxr::hook)?;
+        if wrapped > 0 {
+            println!(
+                "wrapped        {wrapped} imports of {} (compacted sizes answered at the call)",
+                jaxe_hle::dxr::BUILDER_DLL
+            );
+        }
+    }
     if execute {
         let size = image.info().size_of_image as usize;
         // SAFETY: the image stays mapped, and nothing of it has run yet.

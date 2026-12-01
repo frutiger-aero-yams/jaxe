@@ -1255,8 +1255,12 @@ mod trace {
             {
                 let structure = u64::from(lo) | u64::from(hi) << 32;
                 let was = value(at);
-                self.say(format!("frame {frame} list {list:x}: asks mode {mode} of {structure:#x} to {at:#x}, there {was:#x}"));
-                if mode == 1 {
+                let held = mode == 1 && crate::dxr::holds(at);
+                self.say(format!(
+                    "frame {frame} list {list:x}: asks mode {mode} of {structure:#x} to {at:#x}, there {was:#x}{}",
+                    if held { format!(" (answered at the builder's call; {} so far)", crate::dxr::answered()) } else { String::new() }
+                ));
+                if mode == 1 && !held {
                     self.asked.push((frame, at, structure, was));
                 }
             } else if threads == Some([32, 1, 1])
